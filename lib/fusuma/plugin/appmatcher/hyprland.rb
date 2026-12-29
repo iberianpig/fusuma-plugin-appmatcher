@@ -70,8 +70,24 @@ module Fusuma
           end
 
           def on_active_application_changed
+            reconnecting = false
+            loop do
+              watch_socket(reconnecting: reconnecting) { |name| yield name }
+              # Match the Sway and COSMIC backends: a socket disconnect
+              # must not stop the watcher. Delay before retrying.
+              sleep 1
+              reconnecting = true
+            end
+          end
+
+          private
+
+          def watch_socket(reconnecting:)
             socket = connect_to_socket2
             return unless socket
+
+            # Focus may have changed while the event stream was disconnected.
+            yield(active_application || "NOT FOUND") if reconnecting
 
             loop do
               line = socket.gets
@@ -88,8 +104,6 @@ module Fusuma
           ensure
             socket&.close
           end
-
-          private
 
           # @return [String, nil]
           def find_socket_path

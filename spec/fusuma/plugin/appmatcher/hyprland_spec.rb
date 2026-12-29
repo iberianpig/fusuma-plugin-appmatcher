@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "stringio"
 require "fusuma/plugin/appmatcher/hyprland"
 
 module Fusuma
@@ -70,6 +71,82 @@ module Fusuma
               it "returns nil" do
                 expect(matcher.active_application).to be_nil
               end
+            end
+          end
+
+          describe "#on_active_application_changed" do
+            before do
+              allow(matcher).to receive(:active_application).and_return("firefox")
+              sleep_calls = 0
+              allow(matcher).to receive(:sleep).with(1) do
+                sleep_calls += 1
+                raise SystemExit if sleep_calls == 2
+              end
+            end
+
+            it "resubscribes after the event socket reaches EOF" do
+              first = StringIO.new("activewindow>>kitty,Terminal\n")
+              second = StringIO.new("activewindow>>browser,Window\n")
+              allow(matcher).to receive(:connect_to_socket2).and_return(first, second)
+
+              names = []
+              expect {
+                matcher.on_active_application_changed { |name| names << name }
+              }.to raise_error(SystemExit)
+              expect(names).to eq(["kitty", "firefox", "browser"])
+              expect(first).to be_closed
+              expect(second).to be_closed
+            end
+
+            it "closes a reset socket and reconnects" do
+              first = instance_double(UNIXSocket)
+              allow(first).to receive(:gets).and_raise(Errno::ECONNRESET)
+              expect(first).to receive(:close)
+              second = StringIO.new("activewindow>>kitty,Terminal\n")
+              allow(matcher).to receive(:connect_to_socket2).and_return(first, second)
+
+              names = []
+              expect {
+                matcher.on_active_application_changed { |name| names << name }
+              }.to raise_error(SystemExit)
+              expect(names).to eq(["firefox", "kitty"])
+              expect(second).to be_closed
+            end
+
+            it "clears stale focus if no application is active on reconnect" do
+              allow(matcher).to receive(:active_application).and_return(nil)
+              socket = StringIO.new("")
+              allow(matcher).to receive(:connect_to_socket2).and_return(nil, socket)
+
+              names = []
+              expect {
+                matcher.on_active_application_changed { |name| names << name }
+              }.to raise_error(SystemExit)
+              expect(names).to eq(["NOT FOUND"])
+              expect(socket).to be_closed
+            end
+
+            it "closes the socket when the process exits while watching" do
+              socket = StringIO.new("activewindow>>kitty,Terminal\n")
+              allow(matcher).to receive(:connect_to_socket2).and_return(socket)
+              expect(matcher).not_to receive(:sleep)
+
+              expect {
+                matcher.on_active_application_changed { raise SystemExit }
+              }.to raise_error(SystemExit)
+              expect(socket).to be_closed
+            end
+
+            it "retries when the socket is temporarily unavailable" do
+              socket = StringIO.new("activewindow>>kitty,Terminal\n")
+              allow(matcher).to receive(:connect_to_socket2).and_return(nil, socket)
+
+              names = []
+              expect {
+                matcher.on_active_application_changed { |name| names << name }
+              }.to raise_error(SystemExit)
+              expect(names).to eq(["firefox", "kitty"])
+              expect(socket).to be_closed
             end
           end
 
